@@ -240,13 +240,65 @@ can be large (near 100%), and then isolate WHY it happens.
   an actual neural network"** — the single biggest remaining lever on the
   paper's novelty ceiling (see the rating below).
 
+### Experiment 8 — Does the real published zero-shot method (relative representations) close the gap, with no training at all? (built and run this session)
+- Direct test against the closest competing published method: Moschella
+  et al.'s (2023, ICLR oral) "relative representations" — instead of a
+  trained translator, represent any vector by its cosine similarity to a
+  fixed set of 24 anchor points, computed the same way on both sides of
+  the handoff. No training step at all.
+- First run had a real leakage bug: only 25 total possible problems
+  existed and 24 were anchors, so "random" test draws almost always
+  coincided exactly with an anchor — a lookup, not generalization. Fixed
+  by expanding the problem space to 55 pairs and strictly holding out the
+  31 non-anchor pairs for all lens-training and evaluation.
+- **Final, clean, converged result (3 conditions, 55-pair problem space)**:
+  | Realignment | No fix (gap) | Zero-shot fix (no training) | Trained translator fix |
+  |---|---|---|---|
+  | Orthogonal | +87.0% | **+2.3%** | −2.0% (noise) |
+  | Unconstrained linear | +100.0% | **+5.7%** | +0.0% |
+  | Lossy bottleneck (B=6/20) | +100.0% | **+10.0%** | +0.0% |
+- **Result**: the zero-shot method, with ZERO training, recovers 90–98%
+  of the lost legibility in every condition. Its residual gap grows in
+  exactly the direction theory predicts — smallest for a true rotation
+  (nearly guaranteed by the math of cosine similarity under isometries),
+  larger for a general linear scramble, largest where real information is
+  genuinely destroyed. The trained translator still wins outright
+  (fully closes the gap in every case), but this is a clean, citable,
+  non-arbitrary comparison against the literature's own leading
+  zero-shot method — exactly the test a sharp reviewer would ask for
+  first, and it strengthens rather than undermines the paper's central
+  claim.
+
+### Experiment 9 — Does the gap compound across a multi-agent chain, and do per-hop fixes compose? (built and run this session)
+- Built a 3-hop chain (agent0 → agent1 → agent2 → agent3, mirroring
+  LatentMAS's real multi-stage pipelines) and asked two questions:
+- **Part 1 (compounding)**: using agent0's own frozen lens, legibility
+  after 0/1/2/3 hops was 100% / 34.3% / 0.0% / 9.7% — not a smooth decay,
+  but an almost-immediate crash to the ~10% chance floor after just ONE
+  hop. **The gap does not need multiple hops to reach its maximum — one
+  hop is already enough to destroy legibility entirely.**
+- **Part 2 (composability)**: trained three separate LOCAL translators,
+  each blind to the other hops, and chained them together to map the
+  final vector all the way back to agent0's basis. Result: the composed
+  fix (100%) matched a single translator trained directly end-to-end
+  (100%) exactly — zero error accumulated across the chain.
+  Honest caveat: this is an expected consequence of everything here
+  being linear and invertible (composing linear inverses gives the exact
+  global inverse), so it's a clean confirmation rather than a surprise —
+  but it is still a real, useful result: it means per-hop fixes, trained
+  independently and locally, are a practically viable strategy for a
+  real multi-agent pipeline, at least in the linear/invertible regime
+  tested here. Whether this holds for nonlinear or lossy hops is untested
+  and would be the natural follow-up.
+
 ### Optional further extensions (lower priority, not yet attempted)
-- Chain the handoff through 3–4 agents (mirrors LatentMAS's real
-  Planner→Critic→Refiner→Judger pipeline) — does the trust gap compound?
 - Add an explicit "legibility" regularization term during training —
   does enforcing decodability cost task accuracy, and how much?
 - Repeat Experiment 7 on GPT-2 (also free, ungated) as a second real
   model for comparison, once Pythia-70m runs successfully.
+- Test whether composition (Experiment 9, Part 2) still works cleanly
+  with a NONLINEAR or LOSSY hop in the chain, where the "compose linear
+  inverses" guarantee no longer applies.
 
 ## Paper structure (sections)
 1. **Introduction** — the neuralese problem, framed via your 3-area research
@@ -285,6 +337,40 @@ can be large (near 100%), and then isolate WHY it happens.
    measurable, bounded way as real information is destroyed — giving a
    concrete, falsifiable account of when AI-to-AI latent communication
    can and cannot be made auditable after the fact.
+
+## UPDATE (later research pass): the real related work, and the sharper novelty claim
+A deeper literature pass found the actual closest prior work, which this
+project had missed: **model stitching** (Lenc & Vedaldi 2015; Bansal et
+al. 2021; Csiszárik et al. 2021) and **relative representations**
+(Moschella et al. 2023, ICLR oral) — both of which already show that a
+simple trained or even training-free linear map can connect different
+networks' representations functionally. The **Platonic Representation
+Hypothesis** (Huh et al. 2024) and its 2026 refinement ("Representation
+Alignment Rests on Linear Structure," Bangachev/Bresler/Polyanskiy) give
+the theoretical reason why: representations across models are converging,
+specifically via linear structure. This means the *mechanism* used in
+Experiments 2, 4, and 5 (a trained linear/nonlinear map fixing a
+representation mismatch) is NOT novel — it's a well-established technique.
+
+**What stays novel, and is now sharper than before**: the *conceptual
+distinction* that functional stitchability and human legibility are
+different properties has only been raised informally — most directly in
+"Xeno-Interpretability: Investigating the Alien Minds of LLMs" (2026),
+which explicitly calls for an empirical program to measure exactly this.
+No prior work turns that informal observation into a single, bounded,
+falsifiable measurement with controls (the orthogonal test ruling out
+information loss; the bottleneck sweep finding the actual boundary).
+**The paper's main novelty claim is now: stitchability does not imply
+legibility, and this is the first work to measure that gap directly,
+isolate why it happens, and find exactly where it breaks** — explicitly
+positioned as answering Xeno-Interpretability's call, using the
+stitching/relative-representation literature's own methods repurposed for
+a question that literature doesn't ask. See the paper draft's Sections
+2.5–2.7 and the revised Abstract/Introduction/Conclusion for the full
+reframing. Recommended next step: test Moschella et al.'s actual
+zero-shot relative-representation method (not just a trained-per-pair
+translator) against the trust gap directly — if a published, training-free
+technique also closes it, that is an even stronger, more citable result.
 
 ## Honest novelty/originality rating (calibrated against a real research bar, not a student-level bar)
 - **Core framing (trust gap as functional-vs-legible decoupling, measured

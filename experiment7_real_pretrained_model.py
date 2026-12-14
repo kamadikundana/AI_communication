@@ -37,12 +37,26 @@ WHAT THIS SCRIPT DOES, and how it differs from Experiments 1-6:
     experiments' logic exactly, just with real hidden states instead of
     hand-trained vectors.
 
-TASK: single-digit-sum arithmetic as text, e.g. "Q: 3+4=" with target
-answer "7". Restricted to pairs (d1, d2) with d1 + d2 <= 9 so the answer
-is always a single digit. The script verifies at startup that each digit
-0-9 tokenizes as a single token in this model's vocabulary (true for
-GPT-NeoX-style BPE tokenizers including Pythia's) and will raise a clear
-error if that assumption fails for a different model.
+TASK: digit-repeat completion, e.g. "3 3 3 3=" with target answer "3" --
+the model just has to notice a digit repeating and continue the pattern.
+This replaces an earlier version of this script that used single-digit
+ADDITION ("Q: 3+4=" -> "7"), which was abandoned after a real run showed
+Pythia-70m gets only 3.6% of addition problems right UNMODIFIED, with no
+patching at all -- meaning the model doesn't reliably know arithmetic in
+the first place, which caps and confounds every other measurement in the
+experiment. Digit-repeat completion is a version of the "induction head"
+task, a well-studied capability (see Anthropic's "A Mathematical
+Framework for Transformer Circuits" and related induction-head research)
+that even small, shallow transformers learn very early and reliably --
+it is a genuinely easy task for this model, which is exactly what the
+earlier addition task was not. The script still verifies, via the
+baseline check below, that this assumption actually holds for whichever
+model is loaded, rather than assuming it.
+
+The script verifies at startup that each digit 0-9 tokenizes as a single
+token in this model's vocabulary (true for GPT-NeoX-style BPE tokenizers
+including Pythia's) and will raise a clear error if that assumption
+fails for a different model.
 
 Mirrors Experiments 1, 2, 4, and 6 directly:
   (A) functional success    -- after activation patching with the TRAINED
@@ -68,7 +82,17 @@ import torch
 import torch.nn.functional as F
 
 MODEL_NAME = "EleutherAI/pythia-70m"
-LAYER_INDEX = 3          # which transformer block's output to intercept (0-indexed)
+# Patch point moved from 3 to 4 (out of 6 layers, 0-indexed): layer 3 sits
+# in the exact middle, before the model has necessarily "decided" on an
+# answer in a format its own final unembedding can read, which produced
+# a constant, input-independent raw-lens reading in an earlier run (always
+# guessing the same word regardless of the actual digits). Layer 4 leaves
+# only one real transformer block between the patch point and the output,
+# closer to where a decision is more likely to already be legible, while
+# still leaving some real computation downstream of the patch (unlike
+# patching the very last layer, which would make "functional success"
+# almost identical to "lens reads the patched vector directly").
+LAYER_INDEX = 4
 DEVICE = "cpu"           # this model is small enough that CPU is fine
 SEED = 0
 
@@ -86,7 +110,7 @@ def load_model():
     # float32. CPU gains nothing from float16, and our trainable
     # realignment parameters (Wa / Wb1 / Wb2) are created as float32, so
     # everything must agree on one dtype to avoid a dtype mismatch.
-    model = AutoModelForCausalLM.from_pretrained(MODEL_NAME, torch_dtype=torch.float32)
+    model = AutoModelForCausalLM.from_pretrained(MODEL_NAME, dtype=torch.float32)
     model.to(DEVICE)
     model.eval()
     for p in model.parameters():
@@ -107,29 +131,31 @@ def get_layers(model):
 
 
 def build_dataset(tok):
-    pairs = [(d1, d2) for d1 in range(10) for d2 in range(10) if d1 + d2 <= 9]
+    """Digit-repeat completion: 'd d d d=' -> 'd'. Several repeat counts
+    per digit (3 through 7 repetitions) give variety for training/testing
+    without changing the underlying task."""
     examples = []
-    for d1, d2 in pairs:
-        target = d1 + d2
-        prompt = f"Q: {d1}+{d2}="
-        target_str = str(target)
+    for d in range(10):
+        target_str = str(d)
         ids = tok(target_str, add_special_tokens=False)["input_ids"]
         if len(ids) != 1:
             continue  # skip any digit that isn't a single token for this tokenizer
-        examples.append((prompt, ids[0], target))
+        for reps in [3, 4, 5, 6, 7]:
+            prompt = " ".join([str(d)] * reps) + "="
+            examples.append((prompt, ids[0], d))
     if len(examples) < 20:
         raise RuntimeError(
             f"Only {len(examples)} usable examples -- digits are not tokenizing as "
             f"single tokens for this model. Inspect tokenizer behavior before proceeding."
         )
-    print(f"Using {len(examples)} arithmetic examples (digits 0-9 verified as single tokens).")
+    print(f"Using {len(examples)} digit-repeat examples (digits 0-9 verified as single tokens).")
     return examples
 
 
 def baseline_unmodified_accuracy(model, tok, examples):
     """Sanity check with NO patching at all: can this model solve the
-    arithmetic task on its own, normally? If this is near zero, the
-    whole experiment is capped by the model's own arithmetic ability,
+    digit-repeat task on its own, normally? If this is near zero, the
+    whole experiment is capped by the model's own basic competence,
     not by anything about the realignment/legibility mechanism -- that
     would need a different, easier task rather than a different fix."""
     correct = 0
@@ -219,7 +245,7 @@ def train_realignment(model, tok, layers, examples, H, orthogonal=False, bottlen
                        epochs=60, lr=0.01):
     """Trains either a full H x H realignment map Wa, or (if `bottleneck`
     is an int B < H) a rank-B bottleneck Wb1 (H->B) / Wb2 (B->H), by
-    backpropagating the arithmetic loss through the FROZEN model's own
+    backpropagating the task loss through the FROZEN model's own
     continued forward pass. Only Wa (or Wb1/Wb2) is updated; the
     pretrained model's weights never change."""
     print("Pre-computing raw sender hidden states for all examples (one frozen pass each)...")
@@ -296,7 +322,7 @@ def evaluate(model, tok, layers, final_norm, lm_head, examples, raw_hiddens, par
             pred_fix, conf_fix = logit_lens_predict(h_fixed, final_norm, lm_head)
             fix_ok += int(pred_fix == target_id)
 
-        if not example_shown and prompt == "Q: 2+3=":
+        if not example_shown and prompt == "5 5 5 5 5=":
             print(f"\n  Example '{prompt}' (true answer: {target_val}):")
             print(f"    real logit lens on RAW hidden state:        "
                   f"'{tok.decode([pred_raw])}' ({conf_raw:.2f} conf)")
@@ -374,7 +400,7 @@ if __name__ == "__main__":
 
     baseline_acc = baseline_unmodified_accuracy(model, tok, examples)
     print(f"\nBASELINE (no patching, model's own unmodified prediction): {baseline_acc:.1%}")
-    print("If this is near 0%, the model itself cannot reliably do this arithmetic task,")
+    print("If this is near 0%, the model itself cannot reliably do this digit-repeat task,")
     print("which caps every other number below -- that would call for an easier task,")
     print("not a different realignment/translator fix.\n")
 
